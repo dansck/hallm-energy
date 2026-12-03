@@ -85,6 +85,19 @@ async def test_a_lasting_import_excess_steps_the_ev_cap_down(hass):
     assert later["restricted"] is True
 
 
+async def test_a_car_that_is_not_charging_is_held_at_the_soft_start_current(hass):
+    config = _guarded()
+    guard = GuardShadow(config)
+    _phases(hass, (6, 7, 8), (1000, 1200, 900))
+    idle = guard.evaluate(hass, config, NOW, ev_charging=False)
+    assert idle["ev_current_cap_a"] == 12.0
+    soon = guard.evaluate(hass, config, NOW + timedelta(seconds=60), ev_charging=True)
+    assert soon["ev_current_cap_a"] == 12.0  # raised only after the usual wait, one step
+    _phases(hass, (6, 7, 8), (1000, 1200, 900))
+    later = guard.evaluate(hass, config, NOW + timedelta(seconds=400), ev_charging=True)
+    assert later["ev_current_cap_a"] == 14.0
+
+
 async def test_an_export_excess_lowers_only_the_export_cap(hass):
     config = _guarded()
     guard = GuardShadow(config)
@@ -223,3 +236,13 @@ async def test_without_phase_sensors_the_guard_never_runs(storage_hass, mqtt_moc
     await hass.async_block_till_done()
     assert controller.guard_report is None
     assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_a_car_that_is_not_charging_is_not_reported_as_restricted(hass):
+    config = _guarded()
+    guard = GuardShadow(config)
+    _phases(hass, (6, 7, 8), (1000, 1200, 900))
+    idle = guard.evaluate(hass, config, NOW, ev_charging=False)
+    assert idle["ev_current_cap_a"] == 12.0 and idle["restricted"] is False
+    running = guard.evaluate(hass, config, NOW + timedelta(seconds=1), ev_charging=True)
+    assert running["restricted"] is True  # below the normal ceiling while it ramps up

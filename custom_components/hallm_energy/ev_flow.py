@@ -27,6 +27,7 @@ from .energy_core.ev import (
     ev_state_unknown_soc,
     mobility_floor_needed,
     next_request,
+    target_hold,
 )
 from .energy_core.ev_plan import (
     MIN_POWER_KW,
@@ -37,7 +38,7 @@ from .energy_core.ev_plan import (
     grid_charge_gate,
     plan_ev_intents,
 )
-from .energy_core.phase_guard import TRIP_A
+from .energy_core.phase_guard import SOFT_START_A, TRIP_A
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -73,6 +74,7 @@ class EvShadow:
         self._events: list[tuple[datetime, str]] = []
         self._fetched_at: datetime | None = None
         self._calendar_error: str | None = None
+        self._target_held = False  # the target was reached and the level has not dropped enough
 
     @property
     def enabled(self) -> bool:
@@ -134,6 +136,22 @@ class EvShadow:
             intensity_a=self._number(cfg.ev_wallbox_intensity_entity)[0],
             max_intensity_a=self._number(cfg.ev_wallbox_max_intensity_entity)[0],
             dynamic_on=flag(cfg.ev_wallbox_dynamic_entity))
+
+    def _max_power_kw(self, guard: dict | None) -> float:
+        """The power the wallbox can deliver in the hours to come: the configured maximum, scaled
+        down by the guard ceiling (more hours needed, so the estimate errs on the cautious side).
+        Fresh guard data only. A charging car is judged by its ceiling; one that is paused will
+        start at the soft-start current whatever the ceiling is now, so that is what counts."""
+        cfg = self.config
+        if guard is None or guard.get("stale") or cfg.guard_ev_cap_a <= 0:
+            return cfg.ev_max_power_kw
+        pause = self.hass.states.get(cfg.ev_wallbox_pause_entity) \
+            if cfg.ev_wallbox_pause_entity else None
+        if pause is not None and pause.state == "off":
+            cap = max(guard["ev_current_cap_a"], 0.0)
+        else:
+            cap = SOFT_START_A
+        return cfg.ev_max_power_kw * min(1.0, cap / cfg.guard_ev_cap_a)
 
     def _soc(self, now: datetime, report: dict[str, Any]) -> tuple[float | None, str | None]:
         """The battery level and why it cannot be used. It is an input to calculations only: an
@@ -214,6 +232,8 @@ class EvShadow:
                 report["reason"] = soc_reason
                 return report
         else:
+            self._target_held = target_hold(self._target_held, soc_pct=soc, target_pct=target)
+            report["target_held"] = self._target_held
             decision = ev_state(
                 connected_at_home=connected,
                 effective_target_pct=target,
@@ -230,7 +250,8 @@ class EvShadow:
                 pv_charge_eligible=False,
                 deferred_eligible=sun_day is not None,  # sun is coming: wait for it
                 force_charge=force,
-                routine_charge=True)  # otherwise hold the level from off-peak
+                routine_charge=True,  # otherwise hold the level from off-peak
+                target_held=self._target_held)
         report["state"] = decision.state
         report["effective_target_pct"] = decision.effective_target_pct
         report["force_requested"] = force
@@ -246,7 +267,7 @@ class EvShadow:
                 energy, hours, feasible = deadline_feasibility(
                     now=now, deadline_at=request.deadline_at, soc_pct=soc,
                     target_pct=target, ac_kwh_per_pct=cfg.ev_ac_kwh_per_pct,
-                    max_power_kw=cfg.ev_max_power_kw)
+                    max_power_kw=self._max_power_kw(guard))
                 hours_needed = hours
                 report["request"] |= {
                     "energy_needed_kwh": round(energy, 1),

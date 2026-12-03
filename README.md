@@ -5,7 +5,12 @@ battery system: a single authority for deciding when and how much the battery
 may charge from the grid, with its own persistent local state (so a restart
 or a crash can't silently re-authorize energy that was already spent).
 
-## Status: early
+## Status: in daily use
+
+Running on a live Home Assistant installation (see the version in
+`manifest.json`). Besides the grant executor below it also contains the
+EV charging controller (wallbox pause/current/dynamic mode, sun-first
+planning with a deadline) and the inverter mode transitions it needs.
 
 In place:
 
@@ -99,7 +104,8 @@ In place:
 In shadow, grants are created and tracked like in live mode, but nothing is
 written to the inverter.
 
-Not implemented yet: planned loads such as an EV with a deadline.
+EV charging is covered by its own controller (`ev_plan.py`, `ev_executor.py`);
+other planned loads are not implemented yet.
 
 ## Configuration
 

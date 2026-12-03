@@ -240,7 +240,8 @@ async def test_a_fast_cycle_carries_out_a_forced_charge(storage_hass, device):
     await controller.async_ev_cycle()
     assert controller.ev_report["state"] == "force_charge"
     assert controller.ev_exec.last.result == "done"
-    assert device.calls == [(DYNAMIC, False), (INTENSITY, 16.0), (PAUSE, False)]
+    # a session starts at the soft-start current, not at the full ceiling
+    assert device.calls == [(MAXI, 12.0), (DYNAMIC, False), (INTENSITY, 12.0), (PAUSE, False)]
 
 
 async def test_a_guard_that_pauses_the_ev_pauses_the_wallbox_at_once(storage_hass, device):

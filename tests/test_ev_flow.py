@@ -843,3 +843,56 @@ def test_the_absolute_minimum_cannot_be_above_the_mobility_minimum():
                                    "ev_absolute_min_pct": 30, "ev_mobility_min_pct": 20})
     cfg = EnergyConfig.from_options({**OPTIONS})
     assert cfg.ev_absolute_min_pct == 10.0 and cfg.ev_mobility_min_pct == 30.0
+
+
+async def test_after_the_target_a_small_drop_starts_nothing_and_a_larger_one_does(hass):
+    _calendar(hass, [])
+    shadow = EvShadow(hass, _ev_config())
+    for soc, expected in (("80", "idle"), ("79", "idle"), ("77", "idle"),
+                          ("76", "routine"), ("78", "routine"), ("80", "idle")):
+        _car(hass, soc=soc)
+        report = shadow.evaluate(NOW, None, True)
+        assert report["state"] == expected, soc
+
+
+async def test_a_level_never_at_the_target_charges_and_an_unknown_one_changes_nothing(hass):
+    _calendar(hass, [])
+    shadow = EvShadow(hass, _ev_config())
+    _car(hass, soc="79")
+    assert shadow.evaluate(NOW, None, True)["state"] == "routine"
+    _car(hass, soc="80")
+    assert shadow.evaluate(NOW, None, True)["state"] == "idle"
+    _car(hass, soc="unavailable")
+    assert shadow.evaluate(NOW, None, True)["state"] is None
+    _car(hass, soc="79")
+    assert shadow.evaluate(NOW, None, True)["state"] == "idle"
+
+
+async def test_a_forced_charge_ignores_the_hysteresis(hass):
+    _calendar(hass, [])
+    shadow = EvShadow(hass, _ev_config())
+    _car(hass, soc="80")
+    shadow.evaluate(NOW, None, True)
+    _car(hass, soc="79")
+    assert shadow.evaluate(NOW, None, True, force=True)["state"] == "force_charge"
+
+
+async def test_the_deadline_estimate_follows_the_guard_ceiling_and_a_paused_car_starts_soft(hass):
+    _car(hass, soc="50")
+    start = (NOW + timedelta(hours=20)).isoformat()
+    _calendar(hass, [{"start": start, "end": start, "summary": "EV 90"}])
+    config = _ev_config(ev_wallbox_pause_entity="switch.wb_pause")
+    shadow = EvShadow(hass, config)
+    await shadow.async_refresh_calendar(NOW)
+    full = shadow.evaluate(NOW, None, True)["request"]["hours_needed_at_max"]
+
+    def hours(cap, paused):
+        hass.states.async_set("switch.wb_pause", paused)
+        guard = {"ev_current_cap_a": cap, "stale": False, "import_a": 5.0}
+        return shadow.evaluate(NOW, guard, True)["request"]["hours_needed_at_max"]
+
+    assert hours(16.0, "off") == full
+    assert hours(8.0, "off") == pytest.approx(full * 2, abs=0.2)  # half the current, twice the time
+    soft = hours(12.0, "on")
+    assert soft == pytest.approx(full * 16 / 12, abs=0.2)  # a paused car starts at 12 A
+    assert hours(6.0, "on") == soft and hours(16.0, "on") == soft  # whatever the ceiling now is

@@ -81,6 +81,6 @@ class GuardShadow:
             "notify": decision.notify,
             "measured_at": None if reading.measured_at is None else reading.measured_at.isoformat(),
             "restricted": (decision.ev_paused or not decision.grid_charge_enabled
-                           or decision.ev_current_cap_a < config.guard_ev_cap_a
+                           or (ev_charging and decision.ev_current_cap_a < config.guard_ev_cap_a)
                            or decision.export_cap_w < config.guard_export_cap_w),
         }

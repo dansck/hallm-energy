@@ -27,6 +27,7 @@ EvState = Literal[
     "curtailed",
 ]
 
+RESTART_BELOW_TARGET_PCT = 3.0  # after the target was reached, a new session needs this drop
 REQUEST_MIN_TARGET_PCT = 20.0
 REQUEST_MAX_TARGET_PCT = 100.0
 _FULL_WORDS = ("plno", "plne", "full", "max")
@@ -97,6 +98,24 @@ def effective_ev_target_pct(
     if calendar_target_pct is not None:
         return calendar_target_pct
     return default_target_pct
+
+
+def target_hold(
+    previous: bool, *, soc_pct: float | None, target_pct: float,
+    margin_pct: float = RESTART_BELOW_TARGET_PCT,
+) -> bool:
+    """Whether the target was reached and the level has not yet dropped by `margin_pct` below it.
+
+    Set when the level is at the target, released when it falls below `target_pct - margin_pct`
+    (a session then runs up to the target again), otherwise unchanged. The level is only an input:
+    an unknown one changes nothing."""
+    if soc_pct is None or not math.isfinite(soc_pct):
+        return previous
+    if soc_pct >= target_pct:
+        return True
+    if soc_pct < target_pct - margin_pct:
+        return False
+    return previous
 
 
 def ceil10(value: float) -> float:
@@ -214,6 +233,7 @@ def ev_state(
     deferred_eligible: bool,
     force_charge: bool = False,
     routine_charge: bool = False,
+    target_held: bool = False,
 ) -> EvDecision:
     """Priority order: curtailed, a forced charge, deadline / battery assist, mobility floor,
     charging from surplus, deferred, idle; away when the car is not connected at home.
@@ -225,7 +245,9 @@ def ev_state(
     regardless of the eligibility flags. A forced charge (a person's explicit wish: charge now,
     whatever the tariff, at full power) outranks everything except the protections (`curtailed`)
     and stops once the target is reached. The minimum dwell time of a state is the caller's
-    business (hysteresis on top of this decision)."""
+    business (hysteresis on top of this decision). `target_held` (see `target_hold`) keeps routine
+    charging idle after a reached target until the level has dropped a little; a deadline and a
+    forced charge are judged against the real target and ignore it."""
     if not connected_at_home:
         return EvDecision("away", effective_target_pct)
     if curtailed:
@@ -244,7 +266,7 @@ def ev_state(
         return EvDecision("deadline", effective_target_pct)
     if mobility_floor_needed:
         return EvDecision("mobility_floor", effective_target_pct)
-    if target_reached:
+    if target_reached or target_held:
         return EvDecision("idle", effective_target_pct)
     if pv_charge_eligible:
         return EvDecision("pv_charge", effective_target_pct)
