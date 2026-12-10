@@ -9,6 +9,7 @@ import pytest
 from homeassistant.core import SupportsResponse
 
 from custom_components.hallm_energy.config import ConfigInvalidError, EnergyConfig
+from custom_components.hallm_energy.energy_core.ev import parse_request_title
 from custom_components.hallm_energy.energy_core.ev_plan import TariffFacts, WallboxFacts
 from custom_components.hallm_energy.ev_flow import EvShadow
 from custom_components.hallm_energy.inputs import offpeak_hours_between
@@ -129,6 +130,46 @@ async def test_a_calendar_request_makes_a_deadline_with_its_target_and_feasibili
     assert request["title"] == "EV 90" and request["target_pct"] == 90.0
     assert request["energy_needed_kwh"] > 30 and request["feasible"] is True
     assert calls and calls[0]["entity_id"] == CAL
+
+
+@pytest.mark.parametrize("title,target", [
+    ("EV100", 100.0), ("EV 100", 100.0), ("ev100 %", 100.0), ("EV 100%", 100.0),
+    ("EV 80,5", 80.5), ("EV80", 80.0), ("EV plno", 100.0), ("EVplno", 100.0),
+    ("EV full", 100.0), ("EVmax", 100.0), ("ev MAX", 100.0), ("EV", None), ("  ev  ", None),
+])
+def test_ev_titles_are_read_with_or_without_a_space(title, target):
+    assert parse_request_title(title) == (True, target)
+
+
+@pytest.mark.parametrize("title", [
+    "EVA", "Evening", "EV charger servis", "Zubař", "EV 150", "EV 10", "EV abc", "EV100x",
+    "", "REV 80",
+])
+def test_other_titles_are_not_requests(title):
+    assert parse_request_title(title) == (False, None)
+
+
+async def test_an_unreadable_ev_event_is_reported_and_changes_nothing(hass):
+    _car(hass, soc="50")
+    near = (NOW + timedelta(hours=10)).isoformat()
+    far = (NOW + timedelta(hours=30)).isoformat()
+    _calendar(hass, [{"start": far, "end": far, "summary": "EV abc"},
+                     {"start": near, "end": near, "summary": "EV 150"},
+                     {"start": near, "end": near, "summary": "EVA"},
+                     {"start": near, "end": near, "summary": "EV charger servis"}])
+    _, report = await _state(hass)
+    assert report["unparsed_ev_event"] == {
+        "reason": "unparsed_ev_event", "title": "EV 150", "start": near}
+    assert "request" not in report and report["state"] != "deadline"
+
+
+async def test_a_readable_request_reports_no_unreadable_event(hass):
+    _car(hass, soc="50")
+    start = (NOW + timedelta(hours=20)).isoformat()
+    _calendar(hass, [{"start": start, "end": start, "summary": "EV100"}])
+    _, report = await _state(hass)
+    assert report["state"] == "deadline" and report["unparsed_ev_event"] is None
+    assert report["request"]["target_pct"] == 100.0
 
 
 async def test_a_request_that_cannot_be_met_in_time_is_reported_infeasible(hass):
@@ -896,3 +937,91 @@ async def test_the_deadline_estimate_follows_the_guard_ceiling_and_a_paused_car_
     soft = hours(12.0, "on")
     assert soft == pytest.approx(full * 16 / 12, abs=0.2)  # a paused car starts at 12 A
     assert hours(6.0, "on") == soft and hours(16.0, "on") == soft  # whatever the ceiling now is
+
+
+# --- the planned top-up -------------------------------------------------------------------------
+
+
+async def _plan(hass, *, soc, hours, summary="EV 100", tariff=None):
+    _car(hass, soc=soc)
+    start = (NOW + timedelta(hours=hours)).isoformat()
+    _calendar(hass, [{"start": start, "end": start, "summary": summary}])
+    shadow = EvShadow(hass, _ev_config())
+    await shadow.async_refresh_calendar(NOW)
+    return shadow.evaluate(NOW, None, True, tariff=tariff)
+
+
+async def test_a_deferred_top_up_reports_its_window_and_the_limit_raise(hass):
+    default = _ev_config().ev_default_target_pct
+    report = await _plan(hass, soc=str(default), hours=40)
+    request = report["request"]
+    needed = request["hours_needed_at_max"]
+    assert request["planned_reason"] == "deferred"
+    begin = NOW + timedelta(hours=40 - needed - 1.0)
+    assert abs((_dt(request["planned_start"]) - begin).total_seconds()) < 300  # needed is rounded
+    assert abs((_dt(request["planned_end"]) - begin).total_seconds() / 3600 - needed) < 0.1
+    assert abs((_dt(request["car_limit_raise_at"]) - _dt(request["planned_start"]))
+               .total_seconds() + 900) < 1
+
+
+async def test_the_car_limit_goes_up_exactly_when_the_plan_says(hass):
+    default = _ev_config().ev_default_target_pct
+    request = (await _plan(hass, soc=str(default), hours=40))["request"]
+    needed = (_dt(request["planned_end"]) - _dt(request["planned_start"])).total_seconds() / 3600
+    due = needed + 1.0 + 0.25  # the final top-up, its margin and the lead of the limit
+    early = await _plan(hass, soc=str(default), hours=due + 0.05)
+    late = await _plan(hass, soc=str(default), hours=due - 0.05)
+    assert early["car_limit_desired"] is None and late["car_limit_desired"] == 100.0
+    assert _dt(early["request"]["car_limit_raise_at"]) > NOW
+    assert _dt(late["request"]["car_limit_raise_at"]) < NOW
+
+
+async def test_a_request_without_a_deferral_has_no_planned_time(hass):
+    default = _ev_config().ev_default_target_pct
+    low = await _plan(hass, soc=str(default - 10), hours=40)  # below the hold level: charge now
+    assert low["request"]["planned_start"] is None
+    assert low["request"]["planned_end"] is None
+    assert low["request"]["planned_reason"] == "no_deferral"
+    at_hold = await _plan(hass, soc=str(default), hours=40, summary=f"EV {int(default)}")
+    assert at_hold["request"]["planned_start"] is None
+    assert at_hold["request"]["planned_reason"] == "target_reached"
+    assert at_hold["request"]["car_limit_raise_at"] is None
+
+
+async def test_a_top_up_that_is_late_starts_now(hass):
+    default = _ev_config().ev_default_target_pct
+    report = await _plan(hass, soc=str(default), hours=2)
+    request = report["request"]
+    assert request["planned_reason"] == "running_late"
+    assert _dt(request["planned_start"]) == NOW
+    assert _dt(request["planned_end"]) > NOW
+    assert report["car_limit_desired"] == 100.0  # the limit is due already
+
+
+async def test_the_peak_hours_of_the_planned_window_come_from_the_schedule(hass):
+    default = _ev_config().ev_default_target_pct
+
+    def tariff(deadline):  # all of the span is peak: no off-peak hours
+        return TariffFacts(False, 0.0, True)
+
+    report = await _plan(hass, soc=str(default), hours=40, tariff=tariff)
+    request = report["request"]
+    window = (_dt(request["planned_end"]) - _dt(request["planned_start"])).total_seconds() / 3600
+    assert request["planned_in_peak_hours"] == round(window, 1)
+
+    def half_off_peak(deadline):  # every second hour is off-peak
+        hours = (deadline - NOW).total_seconds() / 3600
+        return TariffFacts(False, hours / 2, True)
+
+    half = (await _plan(hass, soc=str(default), hours=40, tariff=half_off_peak))["request"]
+    assert half["planned_in_peak_hours"] == round(window / 2, 1)
+
+    uncovered = await _plan(hass, soc=str(default), hours=40,
+                            tariff=lambda d: TariffFacts(False, 1.0, False))
+    assert "planned_in_peak_hours" not in uncovered["request"]
+    assert "planned_in_peak_hours" not in (await _plan(hass, soc=str(default), hours=40))["request"]
+
+
+def _dt(value):
+    from datetime import datetime
+    return datetime.fromisoformat(value)

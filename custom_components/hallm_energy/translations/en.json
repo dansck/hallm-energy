@@ -75,7 +75,9 @@
           "manage_ev": "Wallbox management",
           "ev_limit_entity": "EV charge limit on the car (optional)",
           "ev_absolute_min_pct": "EV absolute minimum (%)",
-          "ev_deye_mode_entity": "Inverter limit control mode (optional)"
+          "ev_deye_mode_entity": "Inverter limit control mode (optional)",
+          "ev_wallbox_power_entity": "Wallbox charging power sensor (optional)",
+          "ev_pv_charge_live": "Charge the car from PV surplus"
         },
         "data_description": {
           "soc_entity": "Sensor with the battery state of charge (%).",
@@ -148,7 +150,9 @@
           "manage_ev": "Activation gate for the wallbox: when on AND the shadow switch is off AND all four wallbox entities and the phase guard are configured, the integration writes the wallbox (pause, dynamic modulation, current, ceiling) according to the EV plan, each write confirmed by reading it back. Off by default; the plan is only reported.",
           "ev_limit_entity": "The charge limit set on the car (steps of 10 %). Kept at the default target; raised shortly before the final top-up of a request above it, and set back afterwards. Written only when wallbox management is on.",
           "ev_absolute_min_pct": "The level the car is never planned below (long trips by the owner aside). When the owner confirms there is no driving tomorrow, the car may wait for sun down to this level.",
-          "ev_deye_mode_entity": "The inverter mode select (\"Zero export to CT\" / \"Zero export to load\"). When given and wallbox management is on, charging the car from the grid switches it to \"to load\" first, so the house battery does not feed the car, and back to \"to CT\" after the car has stopped."
+          "ev_deye_mode_entity": "The inverter mode select (\"Zero export to CT\" / \"Zero export to load\"). When given and wallbox management is on, charging the car from the grid switches it to \"to load\" first, so the house battery does not feed the car, and back to \"to CT\" after the car has stopped.",
+          "ev_wallbox_power_entity": "Power the wallbox draws, in W or kW. Needed to work out how much surplus is available for the car; without it surplus charging never runs.",
+          "ev_pv_charge_live": "Off by default. When on (and wallbox management is on), the car is also charged from the PV surplus that would otherwise be exported, with the inverter in \"Zero export to load\" and the wallbox paused whenever the available power is below its minimum. While the house battery is above its enough level and the slot floors are managed, the car may also draw from the battery down to that level. The expected sun is credited in the plan of a request only when this is on and the off-peak time after the sun could charge the whole energy alone."
         }
       }
     },
@@ -235,7 +239,9 @@
           "manage_ev": "Wallbox management",
           "ev_limit_entity": "EV charge limit on the car (optional)",
           "ev_absolute_min_pct": "EV absolute minimum (%)",
-          "ev_deye_mode_entity": "Inverter limit control mode (optional)"
+          "ev_deye_mode_entity": "Inverter limit control mode (optional)",
+          "ev_wallbox_power_entity": "Wallbox charging power sensor (optional)",
+          "ev_pv_charge_live": "Charge the car from PV surplus"
         },
         "data_description": {
           "soc_entity": "Sensor with the battery state of charge (%).",
@@ -308,7 +314,9 @@
           "manage_ev": "Activation gate for the wallbox: when on AND the shadow switch is off AND all four wallbox entities and the phase guard are configured, the integration writes the wallbox (pause, dynamic modulation, current, ceiling) according to the EV plan, each write confirmed by reading it back. Off by default; the plan is only reported.",
           "ev_limit_entity": "The charge limit set on the car (steps of 10 %). Kept at the default target; raised shortly before the final top-up of a request above it, and set back afterwards. Written only when wallbox management is on.",
           "ev_absolute_min_pct": "The level the car is never planned below (long trips by the owner aside). When the owner confirms there is no driving tomorrow, the car may wait for sun down to this level.",
-          "ev_deye_mode_entity": "The inverter mode select (\"Zero export to CT\" / \"Zero export to load\"). When given and wallbox management is on, charging the car from the grid switches it to \"to load\" first, so the house battery does not feed the car, and back to \"to CT\" after the car has stopped."
+          "ev_deye_mode_entity": "The inverter mode select (\"Zero export to CT\" / \"Zero export to load\"). When given and wallbox management is on, charging the car from the grid switches it to \"to load\" first, so the house battery does not feed the car, and back to \"to CT\" after the car has stopped.",
+          "ev_wallbox_power_entity": "Power the wallbox draws, in W or kW. Needed to work out how much surplus is available for the car; without it surplus charging never runs.",
+          "ev_pv_charge_live": "Off by default. When on (and wallbox management is on), the car is also charged from the PV surplus that would otherwise be exported, with the inverter in \"Zero export to load\" and the wallbox paused whenever the available power is below its minimum. While the house battery is above its enough level and the slot floors are managed, the car may also draw from the battery down to that level. The expected sun is credited in the plan of a request only when this is on and the off-peak time after the sun could charge the whole energy alone."
         }
       }
     },

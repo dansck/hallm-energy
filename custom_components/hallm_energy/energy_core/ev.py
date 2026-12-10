@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import math
 import re
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Literal
@@ -31,7 +31,12 @@ RESTART_BELOW_TARGET_PCT = 3.0  # after the target was reached, a new session ne
 REQUEST_MIN_TARGET_PCT = 20.0
 REQUEST_MAX_TARGET_PCT = 100.0
 _FULL_WORDS = ("plno", "plne", "full", "max")
-_REQUEST_RE = re.compile(r"^\s*ev(?:\s+(?P<arg>\S+?))?\s*%?\s*$", re.IGNORECASE)
+_REQUEST_RE = re.compile(
+    r"^\s*ev(?:\s*(?P<arg>\d+(?:[.,]\d+)?|" + "|".join(_FULL_WORDS) + r"))?\s*%?\s*$",
+    re.IGNORECASE)
+# `EV` as a standalone prefix followed by exactly one value-like token (`EV 150`, `EV abc`,
+# `EV100x`): meant as a request, but not readable. `EVA` or `EV charger servis` do not match.
+_UNREADABLE_RE = re.compile(r"^\s*ev(?:\s+\S+|\d\S*)\s*$", re.IGNORECASE)
 
 
 @dataclass(frozen=True)
@@ -50,9 +55,10 @@ class EvDecision:
 
 
 def parse_request_title(title: str) -> tuple[bool, float | None]:
-    """`(is_request, target)` from an event title: `EV 80`, `EV 80 %`, `EV plno` (= 100),
-    `EV` alone (default target, `None`). Anything else is not a request. A number outside
-    20-100 makes the title not a request: nothing is guessed."""
+    """`(is_request, target)` from an event title: `EV 80`, `EV80`, `EV 80 %`, `EV 80,5`,
+    `EV plno` / `EVfull` (= 100), `EV` alone (default target, `None`); case does not matter.
+    Anything else is not a request. A number outside 20-100 makes the title not a request:
+    nothing is guessed."""
     match = _REQUEST_RE.match(title or "")
     if match is None:
         return False, None
@@ -61,10 +67,7 @@ def parse_request_title(title: str) -> tuple[bool, float | None]:
         return True, None
     if arg.lower() in _FULL_WORDS:
         return True, REQUEST_MAX_TARGET_PCT
-    try:
-        value = float(arg.replace(",", ".").rstrip("%"))
-    except ValueError:
-        return False, None
+    value = float(arg.replace(",", "."))
     if not REQUEST_MIN_TARGET_PCT <= value <= REQUEST_MAX_TARGET_PCT:
         return False, None
     return True, value
@@ -80,6 +83,19 @@ def next_request(events: Iterable[tuple[datetime, str]], now: datetime) -> EvReq
             continue
         if best is None or start < best.deadline_at:
             best = EvRequest(start, target, title.strip())
+    return best
+
+
+def unreadable_request(events: Iterable[tuple[datetime, str]], now: datetime
+                       ) -> tuple[datetime, str] | None:
+    """The nearest future event that looks like an EV request but cannot be read, so it can be
+    reported instead of silently ignored."""
+    best: tuple[datetime, str] | None = None
+    for start, title in events:
+        if start <= now or parse_request_title(title)[0] or not _UNREADABLE_RE.match(title or ""):
+            continue
+        if best is None or start < best[0]:
+            best = (start, title.strip())
     return best
 
 
@@ -123,6 +139,112 @@ def ceil10(value: float) -> float:
     return float(math.ceil(value / 10.0 - 1e-9) * 10)
 
 
+def topup_ahead_h(hours_needed: float, margin_h: float) -> float:
+    """How long before the deadline the final top-up has to start: its duration plus the margin."""
+    return hours_needed + margin_h
+
+
+def topup_deferred(*, hours_to_deadline: float, hours_needed: float, margin_h: float) -> bool:
+    """Whether the top-up still has time to wait (it starts later than now)."""
+    return hours_to_deadline > topup_ahead_h(hours_needed, margin_h)
+
+
+@dataclass(frozen=True)
+class TopupPlan:
+    """When the final top-up above the hold level runs and when the car limit has to be raised.
+    `running_late`: the start has already passed, so the charge runs from `now`."""
+
+    start: datetime
+    end: datetime
+    limit_raise_at: datetime
+    running_late: bool
+
+
+def plan_topup(*, now: datetime, deadline_at: datetime, hours_needed: float, margin_h: float,
+               lead_h: float) -> TopupPlan:
+    """The schedule implied by `topup_deferred` and `desired_car_limit_pct`: it starts
+    `topup_ahead_h` before the deadline and the limit goes up `lead_h` before that."""
+    start = deadline_at - timedelta(hours=topup_ahead_h(hours_needed, margin_h))
+    late = not topup_deferred(
+        hours_to_deadline=max(0.0, (deadline_at - now).total_seconds() / 3600.0),
+        hours_needed=hours_needed, margin_h=margin_h)
+    begin = now if late else start
+    return TopupPlan(begin, begin + timedelta(hours=hours_needed),
+                     start - timedelta(hours=lead_h), late)
+
+
+NtInterval = tuple[datetime, datetime, bool]  # start, end, off-peak
+NtWindowReason = Literal["ok", "nt_insufficient", "schedule_unknown", "schedule_not_covering",
+                         "no_time_left"]
+
+
+@dataclass(frozen=True)
+class NtWindow:
+    """The off-peak stretches a top-up is planned into, chronological and merged.
+
+    `short_h` is the energy time the off-peak stretches before the deadline could not cover
+    (zero when `reason` is `ok`). Without usable stretches (`schedule_unknown`,
+    `schedule_not_covering`, `no_time_left`) there are no segments and the caller falls back to
+    the tariff-blind plan."""
+
+    segments: tuple[tuple[datetime, datetime], ...]
+    short_h: float
+    reason: NtWindowReason
+
+    @property
+    def start(self) -> datetime | None:
+        return self.segments[0][0] if self.segments else None
+
+    @property
+    def end(self) -> datetime | None:
+        return self.segments[-1][1] if self.segments else None
+
+
+def _nt_at(intervals: Sequence[NtInterval], at: datetime) -> bool | None:
+    found = {nt for start, end, nt in intervals if start <= at < end}
+    return found.pop() if len(found) == 1 else None
+
+
+def latest_nt_window(*, intervals: Sequence[NtInterval] | None, now: datetime,
+                     deadline_at: datetime, hours_needed: float, margin_h: float) -> NtWindow:
+    """The latest off-peak time that holds `hours_needed` of charging before `deadline_at`,
+    leaving `margin_h` before the deadline, found by walking back from the deadline.
+
+    Peak stretches are skipped, so a deadline inside high tariff plans into the off-peak time
+    before it, and split off-peak blocks give several segments. A stretch the schedule does not
+    cover is unknown, never off-peak: when the walk meets one before the energy is placed, the
+    result is `schedule_not_covering` and nothing is claimed. Too little off-peak time between
+    `now` and the deadline gives all of it with `short_h` > 0."""
+    if not intervals:
+        return NtWindow((), 0.0, "schedule_unknown")
+    end = deadline_at - timedelta(hours=margin_h)
+    if end <= now:
+        return NtWindow((), 0.0, "no_time_left")
+    points = sorted({now, end} | {t for a, b, _ in intervals for t in (a, b) if now < t < end})
+    remaining = max(0.0, hours_needed)
+    taken: list[tuple[datetime, datetime]] = []
+    for hi, lo in zip(reversed(points[1:]), reversed(points[:-1]), strict=True):
+        if remaining <= 0:
+            break
+        nt = _nt_at(intervals, lo + (hi - lo) / 2)
+        if nt is None:
+            return NtWindow((), 0.0, "schedule_not_covering")
+        if not nt:
+            continue
+        length_h = (hi - lo).total_seconds() / 3600.0
+        use = min(length_h, remaining)
+        taken.append((hi - timedelta(hours=use), hi))
+        remaining -= use
+    merged: list[tuple[datetime, datetime]] = []
+    for a, b in reversed(taken):
+        if merged and merged[-1][1] == a:
+            merged[-1] = (merged[-1][0], b)
+        else:
+            merged.append((a, b))
+    short = max(0.0, remaining)
+    return NtWindow(tuple(merged), short, "nt_insufficient" if short > 1e-9 else "ok")
+
+
 def desired_car_limit_pct(
     *,
     hold_pct: float,
@@ -141,7 +263,7 @@ def desired_car_limit_pct(
     unknown raises it when the deadline is near, so the car can never stop below what was asked."""
     if request_target_pct is None or request_target_pct <= hold_pct or hours_to_deadline is None:
         return None
-    ahead = (hours_needed if hours_needed is not None else 6.0) + margin_h + lead_h
+    ahead = topup_ahead_h(hours_needed if hours_needed is not None else 6.0, margin_h) + lead_h
     return ceil10(request_target_pct) if hours_to_deadline <= ahead else None
 
 

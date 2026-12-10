@@ -25,6 +25,9 @@ Overlays, in this order of precedence:
 3. `pv_refill`: high-tariff / unknown slots get the state floor
    (`min(reserve, ceil5(max SOC since entry))`).
 
+Last, an optional `ev_floor_pct` (the car is allowed to draw from the house battery down to that
+level) lifts every floor that is below it.
+
 Every computed floor is rounded UP to the register's 5 % step (never down —
 down would allow more discharge); the dip floor is the user's value as is.
 """
@@ -76,6 +79,7 @@ class FloorContext:
     refill_floor_pct: float | None = None  # `pv_refill` state floor
     dip_window: tuple[datetime, datetime] | None = None  # [start, end) of `morning_dip`
     outlook_poor: bool = False  # forecast of the next days poor — or not judgeable
+    ev_floor_pct: float | None = None  # every floor is at least this (car draws from the battery)
 
 
 @dataclass(frozen=True)
@@ -197,6 +201,11 @@ def floor_plan(params: FloorParams, ctx: FloorContext) -> FloorPlan:
             if floor >= params.reserve_pct and i in below:
                 below.remove(i)
             reasons.append(f"slot{i + 1}:grant")
+        if ctx.ev_floor_pct is not None and floor < ceil5(ctx.ev_floor_pct):
+            floor = ceil5(ctx.ev_floor_pct)
+            if floor >= params.reserve_pct and i in below:
+                below.remove(i)
+            reasons.append(f"slot{i + 1}:ev_battery_enough")
         floors.append(floor)
     if "unknown" in kinds:
         reasons.append("schedule_unknown_for_some_slots")

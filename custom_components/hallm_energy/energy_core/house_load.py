@@ -66,6 +66,13 @@ class HouseLoadProfile:
         index = int((at - self.horizon_start) / PROFILE_STEP)
         return self.steps[index].p50
 
+    def p90_at(self, at: datetime) -> float | None:
+        """P90 of the step containing `at`; `None` outside the horizon."""
+        if not self.horizon_start <= at < self.horizon_end:
+            return None
+        index = int((at - self.horizon_start) / PROFILE_STEP)
+        return self.steps[index].p90
+
     def to_dict(self) -> dict[str, Any]:
         q = self.quality
         return {

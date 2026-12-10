@@ -34,7 +34,9 @@ from .config import EnergyConfig
 from .const import POLICY_VERSION
 from .device_io import DeviceIO, WriteResult
 from .energy_core.ev_plan import MIN_POWER_KW, TariffFacts
-from .energy_core.ev_sun import first_sun_day
+from .energy_core.ev_sun import HouseOutlook, first_sun_day
+from .energy_core.house_load import wait_pv_blocker
+from .energy_core.pv_forecast import pv_blocker
 from .ev_executor import EvExecutor
 from .ev_flow import EvShadow
 from .ev_limit import CarLimitWriter
@@ -314,7 +316,31 @@ class EnergyController:
         return self.ev.evaluate(
             now, self.guard_report, self._grid_present(), self.ev_force,
             lambda deadline: self._tariff_facts(now, deadline), self._sun_outlook(now),
-            self.drive_answer(now), self._grid_charging_busy())
+            self.drive_answer(now), self._grid_charging_busy(),
+            nt_intervals=schedule_intervals(self.hass, self.config, now),
+            house=self._house_outlook(now),
+            floors_live=self.config.manage_floors and self.gates.floors_live())
+
+    def _house_outlook(self, now: datetime) -> HouseOutlook:
+        """The forecast, the profile, the battery level and its parameters for the EV report's
+        battery and sun figures; `unavailable` says what is missing or no longer valid."""
+        tz = dt_util.get_default_time_zone()
+        pv, profile, reco = self.pv_forecasts.forecast, self.profiles.profile, self.config.recovery
+        if reco is None:
+            return HouseOutlook(tz, unavailable="battery_parameters_missing")
+        blocker = (wait_pv_blocker(profile, now=now, required_end=now,
+                                   topology_epoch=reco.topology_epoch)
+                   or pv_blocker(pv, now=now, required_end=now,
+                                 topology_epoch=reco.topology_epoch))
+        if blocker is not None:
+            return HouseOutlook(tz, unavailable=blocker)
+        assert pv is not None and profile is not None
+        snapshot = build_inputs(self.hass, self.config, now).snapshot
+        return HouseOutlook(
+            tz, pv_kw=pv.kw_at, house_p50_kw=profile.p50_at, house_p90_kw=profile.p90_at,
+            battery_soc_pct=snapshot.soc_pct if snapshot.telemetry_valid else None,
+            reserve_pct=reco.reserve_pct, c_use_kwh=reco.c_use_kwh, eta_c=reco.eta_c,
+            eta_d=reco.eta_d, e_err_morning_kwh=reco.e_err_morning_kwh)
 
     def drive_answer(self, now: datetime) -> str:
         """The owner's answer about driving tomorrow while it still concerns tomorrow; after
@@ -639,6 +665,7 @@ class EnergyController:
             phase=state.morning.phase, refill_floor_pct=state.morning.floor_state_pct,
             dip_window=None if outcome is None else outcome.dip_window,
             outlook_poor=label != "good",
+            ev_floor_pct=self.ev.floor_request_pct,
         )
         return floor_plan(params, ctx), hold
 

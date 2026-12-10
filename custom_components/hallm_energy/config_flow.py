@@ -24,9 +24,11 @@ from .config import (
     CONF_EV_LIMIT,
     CONF_EV_MAX_INTENSITY,
     CONF_EV_PAUSE,
+    CONF_EV_PV_CHARGE_LIVE,
     CONF_EV_SOC,
     CONF_EV_SOC_UPDATED,
     CONF_EV_TRACKER,
+    CONF_EV_WALLBOX_POWER,
     CONF_FEATURE,
     CONF_GRID_CHARGE,
     CONF_GRID_RELAY,
@@ -87,9 +89,10 @@ def _schema() -> vol.Schema:
                         (CONF_EV_PAUSE, "switch"), (CONF_EV_INTENSITY, "number"),
                         (CONF_EV_MAX_INTENSITY, "number"), (CONF_EV_DYNAMIC, "switch"),
                         (CONF_EV_SOC_UPDATED, "sensor"), (CONF_EV_LIMIT, "number"),
-                        (CONF_EV_DEYE_MODE, "select")):
+                        (CONF_EV_DEYE_MODE, "select"), (CONF_EV_WALLBOX_POWER, "sensor")):
         fields[vol.Optional(key)] = _entity(domain)
     fields[vol.Required(CONF_EV_ALLOW_VT, default=True)] = selector.BooleanSelector()
+    fields[vol.Required(CONF_EV_PV_CHARGE_LIVE, default=False)] = selector.BooleanSelector()
     fields[vol.Required(CONF_ENABLE_MORNING_DIP, default=False)] = selector.BooleanSelector()
     fields[vol.Required(CONF_MANAGE_FLOORS, default=False)] = selector.BooleanSelector()
     fields[vol.Required(CONF_MANAGE_EV, default=False)] = selector.BooleanSelector()
