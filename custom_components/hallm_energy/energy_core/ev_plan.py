@@ -159,13 +159,22 @@ def plan_ev_intents(
     hours_needed: float | None = None,
     allow_peak_for_deadline: bool = True,
     defer_topup: bool = False,
+    climate_hold: bool = False,
 ) -> tuple[tuple[EvIntent, ...], str | None]:
     """`(intents, withheld_reason)`. `cap_a` is the current ceiling in force (the phase guard's
     cap), `None` when it is not known. Charging is discrete: off, or between the wallbox minimum
     and the ceiling. A ceiling below the minimum means no charging power at all, so the plan is a
     pause; it is never raised to the minimum. An unknown or invalid ceiling never permits
     charging. A state whose plan depends on things not evaluated here (surplus, battery) gives
-    no intents and says why."""
+    no intents and says why. `climate_hold`: the car's climate control runs while the car is
+    plugged in at home and its target is reached; an `idle` plan then does not pause the wallbox
+    (the heating draws from it, not from the car battery) and un-pauses it when it is paused.
+    It only affects `idle`: nothing else changes, and the car itself asks for no charge."""
+    if state == "idle" and climate_hold:
+        if wallbox.paused is True:
+            return (EvIntent("pause", False, "idle: the car climate control needs the wallbox",
+                             "enable"),), None
+        return (), None
     if state == "away":
         # not at home, or not known to be: never trust that alone to say the car draws nothing, so
         # pause first; the inverter goes back only after the pause is confirmed

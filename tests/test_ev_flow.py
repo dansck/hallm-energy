@@ -1025,3 +1025,61 @@ async def test_the_peak_hours_of_the_planned_window_come_from_the_schedule(hass)
 def _dt(value):
     from datetime import datetime
     return datetime.fromisoformat(value)
+
+
+CLIMATE = "climate.car_climate"
+
+
+def _climate_config():
+    return replace(_wallbox_config(), ev_climate_entity=CLIMATE)
+
+
+async def _climate_report(hass, climate, *, soc="100", paused="off", plugged="on",
+                          home="home", config=None, guard=None, grid_present=True):
+    _car(hass, soc=soc, plugged=plugged, home=home)
+    _calendar(hass, [])
+    _wallbox(hass, paused=paused)
+    if climate is not None:
+        hass.states.async_set(CLIMATE, climate)
+    _, report = await _state(hass, config=config or _climate_config(), guard=guard,
+                             grid_present=grid_present)
+    return report
+
+
+async def test_an_active_climate_keeps_an_idle_wallbox_unpaused(hass):
+    report = await _climate_report(hass, "heat_cool")
+    assert report["state"] == "idle" and report["intents"] == []
+    assert report["climate_active"] is True and report["climate_hold"] is True
+
+
+async def test_an_active_climate_unpauses_a_paused_idle_wallbox(hass):
+    report = await _climate_report(hass, "heat", paused="on")
+    assert _intents(report) == {("pause", False)} and report["climate_hold"] is True
+
+
+@pytest.mark.parametrize("climate", ["off", "unavailable", "unknown", None])
+async def test_a_climate_that_is_off_or_unknown_changes_nothing(hass, climate):
+    report = await _climate_report(hass, climate)
+    assert _intents(report) == {("pause", True)}
+    assert report["climate_active"] is False and report["climate_hold"] is False
+
+
+async def test_without_the_climate_entity_nothing_changes(hass):
+    hass.states.async_set(CLIMATE, "heat_cool")
+    report = await _climate_report(hass, None, config=_wallbox_config())
+    assert _intents(report) == {("pause", True)} and report["climate_hold"] is False
+
+
+@pytest.mark.parametrize("case", ["away", "curtailed"])
+async def test_protections_outrank_the_climate(hass, case):
+    if case == "away":
+        report = await _climate_report(hass, "heat_cool", plugged="off")
+    else:
+        report = await _climate_report(hass, "heat_cool", grid_present=False)
+    assert report["state"] == case and _intents(report) == {("pause", True)}
+    assert report["climate_active"] is True and report["climate_hold"] is False
+
+
+async def test_the_climate_does_not_hold_when_the_car_wants_charging(hass):
+    report = await _climate_report(hass, "heat_cool", soc="50")
+    assert report["state"] != "idle" and report["climate_hold"] is False

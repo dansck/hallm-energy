@@ -163,3 +163,20 @@ async def test_house_load_profile_arrives_over_mqtt(storage_hass, inverter, mqtt
     await _settle(hass)
     assert entry.runtime_data.controller.profiles.error.startswith("invalid")
     assert entry.runtime_data.controller.profiles.profile == profile
+
+
+async def test_options_flow_adds_the_ev_climate_entity_and_keeps_the_rest(storage_hass, inverter):
+    hass = storage_hass
+    entry = MockConfigEntry(domain=DOMAIN, options=OPTIONS)
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await _settle(hass)
+    hass.states.async_set("climate.car", "off")
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {**OPTIONS, "ev_climate_entity": "climate.car"})
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    await _settle(hass)
+    assert entry.options["ev_climate_entity"] == "climate.car"
+    assert entry.options["counter_epoch"] == "e1"
+    assert entry.runtime_data.controller.config.ev_climate_entity == "climate.car"

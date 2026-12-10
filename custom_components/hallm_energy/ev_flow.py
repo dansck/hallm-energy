@@ -496,6 +496,17 @@ class EvShadow:
                 target_held=self._target_held)
         report["state"] = decision.state
         report["effective_target_pct"] = decision.effective_target_pct
+        # the car's climate control only keeps the wallbox from being paused while the car sits
+        # plugged in at home with its target reached; it never starts or lengthens a charge
+        climate_active = False
+        if cfg.ev_climate_entity:
+            climate = self.hass.states.get(cfg.ev_climate_entity)
+            climate_active = climate is not None and climate.state not in (
+                "off", "unavailable", "unknown")
+        climate_hold = bool(
+            climate_active and connected and decision.state == "idle"
+            and soc is not None and soc >= target)
+        report["climate_active"], report["climate_hold"] = climate_active, climate_hold
         report["force_requested"] = force
         if decision.state == "force_charge":
             cap = guard["ev_current_cap_a"] if guard else cfg.guard_ev_cap_a
@@ -645,7 +656,7 @@ class EvShadow:
                     decision.state, wallbox=facts, cap_a=cap_a, tariff=facts_tariff,
                     hours_needed=plan_hours,
                     allow_peak_for_deadline=cfg.ev_deadline_allow_peak,
-                    defer_topup=defer_topup)
+                    defer_topup=defer_topup, climate_hold=climate_hold)
             report["wallbox"] = {
                 "paused": facts.paused, "intensity_a": facts.intensity_a,
                 "max_intensity_a": facts.max_intensity_a, "dynamic_on": facts.dynamic_on,

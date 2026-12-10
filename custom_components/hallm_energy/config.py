@@ -50,6 +50,7 @@ CONF_EV_MAX_INTENSITY = "ev_wallbox_max_intensity_entity"
 CONF_EV_DYNAMIC = "ev_wallbox_dynamic_entity"
 CONF_EV_DEYE_MODE = "ev_deye_mode_entity"
 CONF_EV_WALLBOX_POWER = "ev_wallbox_power_entity"
+CONF_EV_CLIMATE = "ev_climate_entity"
 CONF_EV_PV_CHARGE_LIVE = "ev_pv_charge_live"
 CONF_EV_AC_KWH_PER_PCT = "ev_ac_kwh_per_pct"
 CONF_EV_TRIPS = "ev_daily_trip_pct"
@@ -166,6 +167,7 @@ class EnergyConfig:
     ev_soc_entity: str | None = None
     ev_connected_entity: str | None = None
     ev_soc_updated_entity: str | None = None
+    ev_climate_entity: str | None = None
     ev_tracker_entity: str | None = None
     ev_calendar_entity: str | None = None
     ev_deadline_allow_peak: bool = True
@@ -274,7 +276,8 @@ class EnergyConfig:
             (CONF_EV_PAUSE, "switch"), (CONF_EV_INTENSITY, "number"),
             (CONF_EV_MAX_INTENSITY, "number"), (CONF_EV_DYNAMIC, "switch"),
             (CONF_EV_SOC_UPDATED, "sensor"), (CONF_EV_LIMIT, "number"),
-            (CONF_EV_DEYE_MODE, "select"), (CONF_EV_WALLBOX_POWER, "sensor"))}
+            (CONF_EV_DEYE_MODE, "select"), (CONF_EV_WALLBOX_POWER, "sensor"),
+            (CONF_EV_CLIMATE, "climate"))}
         if (ev[CONF_EV_SOC] is None) != (ev[CONF_EV_CONNECTED] is None):
             raise ConfigInvalidError("EV: the SOC sensor and the connected sensor go together")
         if numbers[CONF_EV_ABSOLUTE_MIN] > numbers[CONF_EV_MOBILITY_MIN]:
@@ -326,6 +329,7 @@ class EnergyConfig:
             ev_wallbox_dynamic_entity=ev[CONF_EV_DYNAMIC],
             ev_deye_mode_entity=ev[CONF_EV_DEYE_MODE],
             ev_wallbox_power_entity=ev[CONF_EV_WALLBOX_POWER],
+            ev_climate_entity=ev[CONF_EV_CLIMATE],
             ev_pv_charge_live=pv_charge_live,
             ev_ac_kwh_per_pct=numbers[CONF_EV_AC_KWH_PER_PCT],
             ev_daily_trip_pct=numbers[CONF_EV_TRIPS],
