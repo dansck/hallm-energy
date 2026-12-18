@@ -4,6 +4,10 @@
   "after_dependencies": [
     "mqtt"
   ],
+  "categories": [
+    "energy.solar_batteries",
+    "energy.ev_charging"
+  ],
   "codeowners": [
     "@dansck"
   ],
@@ -13,5 +17,5 @@
   "issue_tracker": "https://github.com/dansck/hallm-energy/issues",
   "requirements": [],
   "single_config_entry": true,
-  "version": "20261210.2"
+  "version": "20261218.1"
 }
