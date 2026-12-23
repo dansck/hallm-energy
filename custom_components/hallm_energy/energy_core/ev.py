@@ -46,6 +46,7 @@ class EvRequest:
     deadline_at: datetime
     target_pct: float | None
     title: str
+    window_start: datetime | None = None  # set when the event is running: the window is open
 
 
 @dataclass(frozen=True)
@@ -73,25 +74,41 @@ def parse_request_title(title: str) -> tuple[bool, float | None]:
     return True, value
 
 
-def next_request(events: Iterable[tuple[datetime, str]], now: datetime) -> EvRequest | None:
-    """The request with the nearest deadline still in the future. `events` are
-    `(start, title)`; the start of an event is the deadline."""
+def _event_parts(event: tuple) -> tuple[datetime, str, datetime | None]:
+    start, title, *rest = event
+    return start, title, (rest[0] if rest else None)
+
+
+def next_request(events: Iterable[tuple], now: datetime) -> EvRequest | None:
+    """The request with the nearest deadline. `events` are `(start, title)` or
+    `(start, title, end)`. A future event has its start as the deadline; an event that is running
+    (`start <= now < end`) is an open window with its end as the deadline: the car is to be full
+    by then, whenever it gets plugged in. A point event (no end, or end not after start) is
+    never a window."""
     best: EvRequest | None = None
-    for start, title in events:
+    for event in events:
+        start, title, end = _event_parts(event)
         is_request, target = parse_request_title(title)
-        if not is_request or start <= now:
+        if not is_request:
             continue
-        if best is None or start < best.deadline_at:
-            best = EvRequest(start, target, title.strip())
+        if start > now:
+            candidate = EvRequest(start, target, title.strip())
+        elif end is not None and end > start and end > now:
+            candidate = EvRequest(end, target, title.strip(), window_start=start)
+        else:
+            continue
+        if best is None or candidate.deadline_at < best.deadline_at:
+            best = candidate
     return best
 
 
-def unreadable_request(events: Iterable[tuple[datetime, str]], now: datetime
+def unreadable_request(events: Iterable[tuple], now: datetime
                        ) -> tuple[datetime, str] | None:
     """The nearest future event that looks like an EV request but cannot be read, so it can be
     reported instead of silently ignored."""
     best: tuple[datetime, str] | None = None
-    for start, title in events:
+    for event in events:
+        start, title, _ = _event_parts(event)
         if start <= now or parse_request_title(title)[0] or not _UNREADABLE_RE.match(title or ""):
             continue
         if best is None or start < best[0]:

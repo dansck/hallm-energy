@@ -208,7 +208,7 @@ def _event_start(raw: Any) -> datetime | None:
 class EvShadow:
     def __init__(self, hass: HomeAssistant, config: EnergyConfig) -> None:
         self.hass, self.config = hass, config
-        self._events: list[tuple[datetime, str]] = []
+        self._events: list[tuple[datetime, str, datetime | None]] = []
         self._fetched_at: datetime | None = None
         self._calendar_error: str | None = None
         self._target_held = False  # the target was reached and the level has not dropped enough
@@ -251,7 +251,8 @@ class EvShadow:
             for item in raw:
                 start = _event_start(item.get("start"))
                 if start is not None:
-                    events.append((start, str(item.get("summary") or "")))
+                    events.append((start, str(item.get("summary") or ""),
+                                   _event_start(item.get("end"))))
             self._events, self._calendar_error = events, None
         except Exception as exc:  # the report must never stop anything else
             self._calendar_error = repr(exc)
@@ -439,6 +440,11 @@ class EvShadow:
         report["connected_at_home"] = connected
 
         request: EvRequest | None = next_request(self._events, now)
+        # A running event is an open window, not a deadline: charge to its target at once, but
+        # only in the off-peak tariff (routine charging), until the window ends.
+        running: EvRequest | None = None
+        if request is not None and request.window_start is not None:
+            running, request = request, None
         unreadable = unreadable_request(self._events, now)
         report["unparsed_ev_event"] = None if unreadable is None else {
             "reason": "unparsed_ev_event", "title": unreadable[1],
@@ -447,7 +453,7 @@ class EvShadow:
             now=now,
             explicit_target_pct=None if request is None else request.target_pct,
             deadline_at=None if request is None else request.deadline_at,
-            calendar_target_pct=None,
+            calendar_target_pct=None if running is None else running.target_pct,
             default_target_pct=cfg.ev_default_target_pct)
         curtailed = bool(guard and guard.get("ev_paused")) or grid_present is False
         sun_day = None if sun is None else sun[0]
@@ -490,7 +496,8 @@ class EvShadow:
                 battery_assist_eligible=False,
                 mobility_floor_needed=floor_needed,
                 pv_charge_eligible=self.pv_live and sun_day is not None,
-                deferred_eligible=sun_day is not None,  # sun is coming: wait for it
+                # sun is coming: wait for it (an open window charges at once in off-peak)
+                deferred_eligible=sun_day is not None and running is None,
                 force_charge=force,
                 routine_charge=True,  # otherwise hold the level from off-peak
                 target_held=self._target_held)
@@ -512,6 +519,11 @@ class EvShadow:
             cap = guard["ev_current_cap_a"] if guard else cfg.guard_ev_cap_a
             report |= {"tariff_ignored": True, "power": "max", "max_current_a": cap}
         hours_needed, energy_kwh = None, 0.0
+        if running is not None:
+            report["request"] = {
+                "title": running.title, "target_pct": target,
+                "window": {"start": running.window_start.isoformat(),
+                           "end": running.deadline_at.isoformat()}}
         if request is not None:
             report["request"] = {
                 "title": request.title, "deadline_at": request.deadline_at.isoformat(),
@@ -592,6 +604,9 @@ class EvShadow:
             # the car limit must be up before the first off-peak stretch of the plan, which can
             # lie before the tariff-blind start
             report["car_limit_desired"] = ceil10(target)
+        if (running is not None and report["car_limit_desired"] is None
+                and target > cfg.ev_default_target_pct):
+            report["car_limit_desired"] = ceil10(target)  # the car must not stop at its own limit
         if cfg.ev_limit_entity:
             limit_now = self._number(cfg.ev_limit_entity)[0]
             report["car_limit"] = {"desired": report["car_limit_desired"], "current": limit_now}

@@ -196,6 +196,104 @@ async def test_an_all_day_event_is_a_deadline_at_the_start_of_that_day(hass):
     assert report["state"] == "deadline" and report["request"]["deadline_at"].startswith(day[:8])
 
 
+def _iso(hours):
+    return (NOW + timedelta(hours=hours)).isoformat()
+
+
+async def _window(hass, *, soc, tariff, end_h=90, summary="EV100", at_h=0.0, **kw):
+    _car(hass, soc=soc)
+    _calendar(hass, [{"start": _iso(-5), "end": _iso(end_h), "summary": summary}])
+    shadow = EvShadow(hass, _ev_config(**kw))
+    await shadow.async_refresh_calendar(NOW)
+    return shadow.evaluate(NOW + timedelta(hours=at_h), None, True, tariff=lambda d: tariff)
+
+
+async def test_a_running_window_charges_at_once_in_off_peak_to_its_target(hass):
+    # EV100 case: the window started earlier, the car is plugged in later; no forced charge
+    report = await _window(hass, soc="81", tariff=TariffFacts(True, 1.0, True))
+    assert report["state"] == "routine" and report["effective_target_pct"] == 100.0
+    assert not report.get("tariff_ignored") and report["grid_charge"]["allowed"] is True
+    request = report["request"]
+    assert request["target_pct"] == 100.0 and "deadline_at" not in request
+    assert request["window"] == {"start": _iso(-5), "end": _iso(90)}
+    assert "planned_start" not in request  # no plan towards a deadline, no waiting
+
+
+async def test_a_running_window_does_not_charge_in_peak_hours(hass):
+    report = await _window(hass, soc="81", tariff=TariffFacts(False, 1.0, True))
+    assert report["state"] == "routine" and report["grid_charge"]["allowed"] is False
+    assert report["effective_target_pct"] == 100.0
+
+
+async def test_a_running_window_does_not_wait_for_sun(hass):
+    _car(hass, soc="81")
+    _calendar(hass, [{"start": _iso(-5), "end": _iso(90), "summary": "EV100"}])
+    shadow = EvShadow(hass, _ev_config())
+    await shadow.async_refresh_calendar(NOW)
+    report = shadow.evaluate(NOW, None, True, tariff=lambda d: TariffFacts(True, 1.0, True),
+                             sun=(0, 30.0, True))
+    assert report["state"] == "routine"
+
+
+async def test_the_target_falls_back_to_the_default_when_the_window_ends(hass):
+    report = await _window(hass, soc="85", tariff=TariffFacts(True, 1.0, True), end_h=10,
+                           at_h=11)
+    assert report["state"] == "idle" and report["effective_target_pct"] == 80.0
+    assert "request" not in report
+
+
+async def test_a_reached_window_target_is_idle(hass):
+    report = await _window(hass, soc="100", tariff=TariffFacts(True, 1.0, True))
+    assert report["state"] == "idle"
+
+
+async def test_a_future_event_keeps_its_start_as_the_deadline_without_a_window(hass):
+    _car(hass, soc="50")
+    _calendar(hass, [{"start": _iso(20), "end": _iso(60), "summary": "EV 90"}])
+    _, report = await _state(hass)
+    assert report["request"]["deadline_at"] == _iso(20) and "window" not in report["request"]
+
+
+@pytest.mark.parametrize("end", [None, "start", "before"])
+async def test_a_past_point_event_or_one_without_a_readable_end_is_no_window(hass, end):
+    _car(hass, soc="50")
+    event = {"start": _iso(-5), "summary": "EV 90"}
+    if end == "start":
+        event["end"] = _iso(-5)
+    elif end == "before":
+        event["end"] = _iso(-9)
+    _calendar(hass, [event])
+    _, report = await _state(hass)
+    assert "request" not in report
+
+
+async def test_the_nearest_end_or_start_wins_among_windows_and_future_events(hass):
+    _car(hass, soc="50")
+    _calendar(hass, [{"start": _iso(30), "end": _iso(30), "summary": "EV 90"},
+                     {"start": _iso(-5), "end": _iso(60), "summary": "EV 100"},
+                     {"start": _iso(-5), "end": _iso(10), "summary": "Zubař"},
+                     {"start": _iso(-5), "end": _iso(20), "summary": "EV 70"}])
+    _, report = await _state(hass)
+    assert report["request"]["window"]["end"] == _iso(20)
+    assert report["request"]["target_pct"] == 70.0
+
+
+async def test_a_running_unreadable_event_is_ignored_without_error(hass):
+    _car(hass, soc="50")
+    _calendar(hass, [{"start": _iso(-5), "end": _iso(10), "summary": "EV 150"}])
+    _, report = await _state(hass)
+    assert "request" not in report and report["unparsed_ev_event"] is None
+
+
+async def test_a_running_all_day_event_is_a_window_until_the_end_day(hass):
+    _car(hass, soc="50")
+    first = (NOW - timedelta(days=1)).date().isoformat()
+    last = (NOW + timedelta(days=2)).date().isoformat()
+    _calendar(hass, [{"start": first, "end": last, "summary": "EV 80"}])
+    _, report = await _state(hass)
+    assert report["request"]["window"]["end"].startswith(last)
+
+
 async def test_a_paused_ev_or_a_missing_grid_is_curtailed(hass):
     _car(hass, soc="60")
     _calendar(hass, [])
